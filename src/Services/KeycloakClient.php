@@ -461,9 +461,94 @@ class KeycloakClient
         return $this->api()->post($this->adminUrl("/users/{$userId}/logout"))->successful();
     }
 
-    public function deleteSession(string $sessionId): bool
+    public function deleteSession(string $sessionId, bool $offline = false): bool
     {
-        return $this->api()->delete($this->adminUrl("/sessions/{$sessionId}"))->successful();
+        $status = $this->deleteSessionStatus($sessionId, $offline);
+
+        return $status >= 200 && $status < 300;
+    }
+
+    /**
+     * Akhiri satu sesi; memulangkan kode HTTP (0 bila tak terjangkau).
+     *
+     * `$offline = true` mengakhiri sesi OFFLINE dengan id itu (token
+     * `offline_access`, bertahan sampai 30 hari), yang TIDAK ikut berakhir
+     * saat sesi online-nya dihapus. 404 berarti sesinya memang sudah tidak
+     * ada; pemanggil membedakannya dari kegagalan sungguhan.
+     */
+    public function deleteSessionStatus(string $sessionId, bool $offline = false): int
+    {
+        $url = $this->adminUrl('/sessions/'.rawurlencode($sessionId)).($offline ? '?isOffline=true' : '');
+
+        try {
+            return $this->api()->delete($url)->status();
+        } catch (\Throwable) {
+            return 0;
+        }
+    }
+
+    /**
+     * Sesi online satu pengguna, MELEMPAR bila Keycloak tidak menjawab.
+     *
+     * Beda dari getUserSessions() yang memulangkan [] saat gagal: untuk
+     * "Keluar dari semua perangkat lain", daftar kosong karena gagal tidak
+     * boleh terbaca sebagai "tidak ada perangkat lain".
+     *
+     * @return list<array<string, mixed>>
+     *
+     * @throws \RuntimeException  kode = status HTTP (0 bila tak terjangkau)
+     */
+    public function getUserSessionsOrFail(string $userId): array
+    {
+        return $this->getOrFail("/users/{$userId}/sessions");
+    }
+
+    /**
+     * Sesi offline satu pengguna pada satu klien, MELEMPAR bila gagal.
+     *
+     * Admin API hanya menyediakannya per klien (`$clientUuid` = id internal
+     * klien, bukan clientId). Daftar sesi biasa tidak memuatnya: sesi offline
+     * yang sesi online-nya sudah lewat SSO idle tidak terlihat di sana.
+     * 404 = klien dengan uuid itu tidak ada (mis. dibuat ulang).
+     *
+     * @return list<array<string, mixed>>
+     *
+     * @throws \RuntimeException  kode = status HTTP
+     */
+    public function getUserOfflineSessions(string $userId, string $clientUuid): array
+    {
+        return $this->getOrFail("/users/{$userId}/offline-sessions/{$clientUuid}");
+    }
+
+    /**
+     * id internal klien dari clientId-nya; null bila klien itu memang tidak
+     * ada, MELEMPAR bila Keycloak tidak menjawab (supaya kegagalan sesaat
+     * tidak di-cache sebagai "klien tidak ada").
+     *
+     * @throws \RuntimeException
+     */
+    public function findClientUuid(string $clientId): ?string
+    {
+        $match = collect($this->getOrFail('/clients', ['clientId' => $clientId]))
+            ->first(fn ($c) => ($c['clientId'] ?? null) === $clientId);
+
+        return is_string($match['id'] ?? null) ? $match['id'] : null;
+    }
+
+    /** @throws \RuntimeException  kode = status HTTP (0 bila tak terjangkau) */
+    protected function getOrFail(string $path, array $query = []): array
+    {
+        try {
+            $response = $this->api()->get($this->adminUrl($path), $query);
+        } catch (\Throwable $e) {
+            throw new \RuntimeException('Keycloak tidak terjangkau.', 0, $e);
+        }
+
+        if (! $response->successful()) {
+            throw new \RuntimeException('Keycloak menjawab HTTP '.$response->status().'.', $response->status());
+        }
+
+        return array_values(array_filter((array) $response->json(), 'is_array'));
     }
 
     // ─── Clients ────────────────────────────────────────
